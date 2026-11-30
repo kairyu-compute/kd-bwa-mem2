@@ -54,6 +54,7 @@ jobs:
       - name: Build kd-bwa-mem2 natively on ARM64 (SIMDe SSE4.1 -> NEON)
         if: matrix.arch_label != 'linux-x86_64'
         run: |
+          set -o pipefail
           make clean
           make -j4 kd-bwa-mem2 | tee build.log
           if grep -E "march=native|mcpu=native|-msse|-mavx" build.log; then

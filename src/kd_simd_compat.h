@@ -28,9 +28,8 @@
 #define _MM_HINT_NTA 0
 #endif
 
-#ifndef _mm_prefetch
-#define _mm_prefetch(p, hint) __builtin_prefetch((p), 0, ((hint) == _MM_HINT_NTA ? 0 : 3))
-#endif
+#undef _mm_prefetch
+#define _mm_prefetch(p, hint) __builtin_prefetch((const void *)(p), 0, ((hint) == _MM_HINT_NTA ? 0 : 3))
 
 static inline void *_mm_malloc(size_t size, size_t align) {
     if (align < sizeof(void *)) align = sizeof(void *);
