@@ -3,3 +3,8 @@
 *.dSYM
 .*.swp
 a.out
+
+__pycache__/
+*.pyc
+kd-bwa-mem2*
+build.log

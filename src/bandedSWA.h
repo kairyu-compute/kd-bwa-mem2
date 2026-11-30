@@ -36,10 +36,8 @@ Authors: Vasimuddin Md <vasimuddin.md@intel.com>; Sanchit Misra <sanchit.misra@i
 #include <assert.h>
 #include "macro.h"
 
-#if (__AVX512BW__ || __AVX2__)
-#include <immintrin.h>
-#else
-#include <smmintrin.h>  // for SSE4.1
+#include "kd_simd_compat.h"
+#if !defined(__AVX512BW__) && !defined(__AVX2__)
 #define __mmask8 uint8_t
 #define __mmask16 uint16_t
 #endif
@@ -67,13 +65,13 @@ Authors: Vasimuddin Md <vasimuddin.md@intel.com>; Sanchit Misra <sanchit.misra@i
 #define SIMD_WIDTH16 32
 #endif
 
-#if ((!__AVX512BW__) & (!__AVX2__) & (__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && (defined(__SSE2__) || defined(KD_BWAMEM2_ARM64_SIMDE)))
 #define SIMD_WIDTH8 16
 #define SIMD_WIDTH16 8
 #endif
 
 // Scalar
-#if ((!__AVX512BW__) & (!__AVX2__) & (!__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && !defined(__SSE2__) && !defined(KD_BWAMEM2_ARM64_SIMDE))
 #define SIMD_WIDTH8 1
 #define SIMD_WIDTH16 1
 #endif
@@ -134,7 +132,7 @@ public:
                                 int nthreads,
                                 int32_t w);
 
-#if ((!__AVX512BW__) & (!__AVX2__) & (__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && (defined(__SSE2__) || defined(KD_BWAMEM2_ARM64_SIMDE)))
     // AVX256 is not updated for banding and separate ins/del in the inner loop.
     // 8 bit vector code section    
     void getScores8(SeqPair *pairArray,

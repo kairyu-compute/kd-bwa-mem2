@@ -2026,7 +2026,7 @@ inline void sortPairsLen(SeqPair *pairArray, int32_t count, SeqPair *tempArray, 
 {
 
     int32_t i;
-#if ((!__AVX512BW__) & (__AVX2__ | __SSE2__))
+#if ((!__AVX512BW__) && (defined(__AVX2__) || defined(__SSE2__) || defined(KD_BWAMEM2_ARM64_SIMDE)))
     for(i = 0; i <= MAX_SEQ_LEN16; i++) hist[i] = 0;
 #else
     __m512i zero512 = _mm512_setzero_si512();
@@ -2537,7 +2537,7 @@ void mem_chain2aln_across_reads_V2(const mem_opt_t *opt, const bntseq_t *bns,
     {
         int32_t w = opt->w << i;
         // int64_t tim = __rdtsc();
-#if ((!__AVX512BW__) && (!__AVX2__) && (!__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && !defined(__SSE2__) && !defined(KD_BWAMEM2_ARM64_SIMDE))
         bswLeft.scalarBandedSWAWrapper(pair_ar, seqBufLeftRef, seqBufLeftQer, nump, nthreads, w);
 #else
         sortPairsLen(pair_ar, nump, seqPairArrayAux, hist);
@@ -2606,7 +2606,7 @@ void mem_chain2aln_across_reads_V2(const mem_opt_t *opt, const bntseq_t *bns,
         int32_t w = opt->w << i;
         // int64_t tim = __rdtsc();
 
-#if ((!__AVX512BW__) && (!__AVX2__) && (!__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && !defined(__SSE2__) && !defined(KD_BWAMEM2_ARM64_SIMDE))
         bswLeft.scalarBandedSWAWrapper(pair_ar, seqBufLeftRef, seqBufLeftQer, nump, nthreads, w);
 #else
         sortPairsLen(pair_ar, nump, seqPairArrayAux, hist);
@@ -2750,7 +2750,7 @@ void mem_chain2aln_across_reads_V2(const mem_opt_t *opt, const bntseq_t *bns,
     {
         int32_t w = opt->w << i;
         // uint64_t tim = __rdtsc();
-#if ((!__AVX512BW__) && (!__AVX2__) && (!__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && !defined(__SSE2__) && !defined(KD_BWAMEM2_ARM64_SIMDE))
         bswRight.scalarBandedSWAWrapper(pair_ar, seqBufRightRef, seqBufRightQer, nump, nthreads, w);
 #else
         sortPairsLen(pair_ar, nump, seqPairArrayAux, hist);
@@ -2821,7 +2821,7 @@ void mem_chain2aln_across_reads_V2(const mem_opt_t *opt, const bntseq_t *bns,
         int32_t w = opt->w << i;
         // uint64_t tim = __rdtsc();
 
-#if ((!__AVX512BW__) && (!__AVX2__) && (!__SSE2__))
+#if ((!__AVX512BW__) && (!__AVX2__) && !defined(__SSE2__) && !defined(KD_BWAMEM2_ARM64_SIMDE))
         bswRight.scalarBandedSWAWrapper(pair_ar, seqBufRightRef, seqBufRightQer, nump, nthreads, w);
 #else
         sortPairsLen(pair_ar, nump, seqPairArrayAux, hist);

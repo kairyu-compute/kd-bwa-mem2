@@ -38,6 +38,65 @@ Authors: Vasimuddin Md <vasimuddin.md@intel.com>; Sanchit Misra <sanchit.misra@i
 #include <sstream>
 #include "fastmap.h"
 #include "FMI_search.h"
+#include <ctype.h>
+#include <math.h>
+#include <sys/stat.h>
+
+static int kd_parse_memory_budget(const char *raw, uint64_t *out_bytes)
+{
+    if (!raw) return 0;
+    while (*raw && isspace((unsigned char)*raw)) raw++;
+    if (*raw == 0 || *raw == '-') return 0;
+    char *endp = NULL;
+    double val = strtod(raw, &endp);
+    if (endp == raw || !isfinite(val) || val <= 0.0) return 0;
+    while (*endp && isspace((unsigned char)*endp)) endp++;
+    char unit[16];
+    size_t ulen = 0;
+    while (*endp && !isspace((unsigned char)*endp) && ulen < sizeof(unit) - 1) {
+        unit[ulen++] = (char)tolower((unsigned char)*endp++);
+    }
+    while (*endp && isspace((unsigned char)*endp)) endp++;
+    if (*endp != 0) return 0;
+    unit[ulen] = 0;
+    double mult = 1.0;
+    if (ulen == 0 || strcmp(unit, "b") == 0) mult = 1.0;
+    else if (strcmp(unit, "k") == 0 || strcmp(unit, "kib") == 0) mult = 1024.0;
+    else if (strcmp(unit, "kb") == 0) mult = 1000.0;
+    else if (strcmp(unit, "m") == 0 || strcmp(unit, "mib") == 0) mult = 1024.0 * 1024.0;
+    else if (strcmp(unit, "mb") == 0) mult = 1000.0 * 1000.0;
+    else if (strcmp(unit, "g") == 0 || strcmp(unit, "gib") == 0) mult = 1024.0 * 1024.0 * 1024.0;
+    else if (strcmp(unit, "gb") == 0) mult = 1000.0 * 1000.0 * 1000.0;
+    else if (strcmp(unit, "t") == 0 || strcmp(unit, "tib") == 0) mult = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    else if (strcmp(unit, "tb") == 0) mult = 1e12;
+    else return 0;
+
+    double bytes = val * mult;
+    if (bytes < 64.0 * 1024.0 * 1024.0 || bytes > (double)(UINT64_MAX / 2)) return 0;
+    *out_bytes = (uint64_t)bytes;
+    return 1;
+}
+
+static uint64_t kd_estimate_index_bytes(const char *prefix)
+{
+    static const char *suffixes[] = { CP_FILENAME_SUFFIX, ".0123", ".pac" };
+    uint64_t total = 0;
+    char path[PATH_MAX];
+    for (int s = 0; s < 3; ++s) {
+        int n = snprintf(path, sizeof(path), "%s%s", prefix, suffixes[s]);
+        if (n > 0 && (size_t)n < sizeof(path)) {
+            FILE *fp = fopen(path, "rb");
+            if (fp != NULL) {
+                if (fseek(fp, 0, SEEK_END) == 0) {
+                    long sz = ftell(fp);
+                    if (sz > 0) total += (uint64_t)sz;
+                }
+                fclose(fp);
+            }
+        }
+    }
+    return total;
+}
 
 #if AFF && (__linux__)
 #include <sys/sysinfo.h>
@@ -48,6 +107,7 @@ int affy[256];
 extern uint64_t tprof[LIM_R][LIM_C];
 // ---------------
 
+#if defined(__x86_64__) || defined(__i386__)
 void __cpuid(unsigned int i, unsigned int cpuid[4]) {
 #ifdef _WIN32
     __cpuid((int *) cpuid, (int)i);
@@ -58,10 +118,14 @@ void __cpuid(unsigned int i, unsigned int cpuid[4]) {
             : "0" (i), "2" (0));
 #endif
 }
+#endif
 
 
 int HTStatus()
 {
+#if !(defined(__x86_64__) || defined(__i386__))
+    return 0;
+#else
     unsigned int cpuid[4];
     char platform_vendor[12];
     __cpuid(0, cpuid);
@@ -93,6 +157,7 @@ int HTStatus()
         fprintf(stderr, "CPUs support hyperThreading !!\n");
 
     return ht;
+#endif
 }
 
 
@@ -562,7 +627,7 @@ static void update_a(mem_opt_t *opt, const mem_opt_t *opt0)
 
 static void usage(const mem_opt_t *opt)
 {
-    fprintf(stderr, "Usage: bwa-mem2 mem [options] <idxbase> <in1.fq> [in2.fq]\n");
+    fprintf(stderr, "Usage: kd-bwa-mem2 mem [options] <idxbase> <in1.fq> [in2.fq]\n");
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "  Algorithm options:\n");
     fprintf(stderr, "    -o STR        Output SAM file name\n");
@@ -597,7 +662,7 @@ static void usage(const mem_opt_t *opt)
     fprintf(stderr, "   -j            treat ALT contigs as part of the primary assembly (i.e. ignore <idxbase>.alt file)\n");
     fprintf(stderr, "   -5            for split alignment, take the alignment with the smallest coordinate as primary\n");
     fprintf(stderr, "   -q            don't modify mapQ of supplementary alignments\n");
-    fprintf(stderr, "   -K INT        process INT input bases in each batch regardless of nThreads (for reproducibility) []\n");
+    fprintf(stderr, "   -K INT        process INT input bases in each batch regardless of nThreads (for reproducibility) []\n   --memory-budget SIZE  advisory RAM budget (e.g. 256M, 4G, 8G, 16G) scaling -K batch size and warning when FM-index exceeds budget\n");
     fprintf(stderr, "   -v INT        verbose level: 1=error, 2=warning, 3=message, 4+=debugging [%d]\n", bwa_verbose);
     fprintf(stderr, "   -T INT        minimum score to output [%d]\n", opt->T);
     fprintf(stderr, "   -h INT[,INT]  if there are <INT hits with score >80%% of the max score, output all in XA [%d,%d]\n", opt->max_XA_hits, opt->max_XA_hits_alt);
@@ -617,6 +682,10 @@ int main_mem(int argc, char *argv[])
 {
     int          i, c, ignore_alt = 0, no_mt_io = 0;
     int          fixed_chunk_size          = -1;
+    int          user_set_threads          = 0;
+    int          user_set_chunk            = 0;
+    const char  *memory_budget_spec        = NULL;
+    uint64_t     memory_budget_bytes       = 0;
     char        *p, *rg_line               = 0, *hdr_line = 0;
     const char  *mode                      = 0;
 
@@ -638,6 +707,48 @@ int main_mem(int argc, char *argv[])
     aux.opt = opt = mem_opt_init();
     memset(&opt0, 0, sizeof(mem_opt_t));
 
+    /* Pre-filter long --memory-budget option before POSIX getopt */
+    char **fargv = (char **)malloc((size_t)(argc + 1) * sizeof(char *));
+    assert(fargv != NULL);
+    int fargc = 0;
+    fargv[fargc++] = argv[0];
+    int stop_long = 0;
+    for (int ai = 1; ai < argc; ++ai) {
+        if (!stop_long && strcmp(argv[ai], "--") == 0) {
+            stop_long = 1;
+            fargv[fargc++] = argv[ai];
+            continue;
+        }
+        if (!stop_long && strcmp(argv[ai], "--memory-budget") == 0) {
+            if (ai + 1 >= argc) {
+                fprintf(stderr, "[E::kd_bwa_mem2_budget] --memory-budget requires a size argument (e.g. 256M, 4G, 8G)\n");
+                free(fargv); free(opt);
+                return 1;
+            }
+            memory_budget_spec = argv[++ai];
+            if (!kd_parse_memory_budget(memory_budget_spec, &memory_budget_bytes)) {
+                fprintf(stderr, "[E::kd_bwa_mem2_budget] invalid --memory-budget value '%s' (must be >= 64M)\n", memory_budget_spec);
+                free(fargv); free(opt);
+                return 1;
+            }
+            continue;
+        }
+        if (!stop_long && strncmp(argv[ai], "--memory-budget=", 16) == 0) {
+            memory_budget_spec = argv[ai] + 16;
+            if (!kd_parse_memory_budget(memory_budget_spec, &memory_budget_bytes)) {
+                fprintf(stderr, "[E::kd_bwa_mem2_budget] invalid --memory-budget value '%s' (must be >= 64M)\n", memory_budget_spec);
+                free(fargv); free(opt);
+                return 1;
+            }
+            continue;
+        }
+        fargv[fargc++] = argv[ai];
+    }
+    fargv[fargc] = NULL;
+    argc = fargc;
+    argv = fargv;
+    optind = 1;
+
     /* Parse input arguments */
     // comment: added option '5' in the list
     while ((c = getopt(argc, argv, "51qpaMCSPVYjk:c:v:s:r:t:R:A:B:O:E:U:w:L:d:T:Q:D:m:I:N:W:x:G:h:y:K:X:H:o:f:")) >= 0)
@@ -652,7 +763,7 @@ int main_mem(int argc, char *argv[])
         else if (c == 'U')
             opt->pen_unpaired = atoi(optarg), opt0.pen_unpaired = 1, assert(opt->pen_unpaired >= INT_MIN && opt->pen_unpaired <= INT_MAX);
         else if (c == 't')
-            opt->n_threads = atoi(optarg), opt->n_threads = opt->n_threads > 1? opt->n_threads : 1, assert(opt->n_threads >= INT_MIN && opt->n_threads <= INT_MAX);
+            user_set_threads = 1, opt->n_threads = atoi(optarg), opt->n_threads = opt->n_threads > 1? opt->n_threads : 1, assert(opt->n_threads >= INT_MIN && opt->n_threads <= INT_MAX);
         else if (c == 'o' || c == 'f')
         {
             is_o = 1;
@@ -690,7 +801,7 @@ int main_mem(int argc, char *argv[])
         else if (c == 'y')
             opt->max_mem_intv = atol(optarg), opt0.max_mem_intv = 1;
         else if (c == 'C') aux.copy_comment = 1;
-        else if (c == 'K') fixed_chunk_size = atoi(optarg);
+        else if (c == 'K') fixed_chunk_size = atoi(optarg), user_set_chunk = 1;
         else if (c == 'X') opt->mask_level = atof(optarg);
         else if (c == 'h')
         {
@@ -845,6 +956,55 @@ int main_mem(int argc, char *argv[])
     /* Matrix for SWA */
     bwa_fill_scmat(opt->a, opt->b, opt->mat);
 
+    /* Apply advisory --memory-budget plan and emit 8-16 GiB laptop index warnings */
+    if (memory_budget_bytes > 0) {
+        const double MiB = 1024.0 * 1024.0;
+        const uint64_t index_bytes = kd_estimate_index_bytes(argv[optind]);
+        const uint64_t headroom = (memory_budget_bytes > index_bytes)
+            ? (memory_budget_bytes - index_bytes)
+            : (64ULL << 20);
+
+        if (index_bytes > memory_budget_bytes) {
+            fprintf(stderr,
+                    "[W::kd_bwa_mem2_budget] warning: resident FM-index (%.1f MiB) exceeds --memory-budget %s (%.1f MiB); "
+                    "human-scale FM-indices (~11-12 GiB) require >= 16 GiB RAM or a smaller target index; "
+                    "tightening -K batch sizing to minimize working-set overhead\n",
+                    index_bytes / MiB, memory_budget_spec, memory_budget_bytes / MiB);
+        } else if (index_bytes > (memory_budget_bytes * 7ULL) / 10ULL) {
+            fprintf(stderr,
+                    "[W::kd_bwa_mem2_budget] warning: resident FM-index (%.1f MiB) uses >70%% of --memory-budget %s (%.1f MiB); "
+                    "tightening -K batch sizing to avoid swap pressure on 8-16 GiB systems\n",
+                    index_bytes / MiB, memory_budget_spec, memory_budget_bytes / MiB);
+        }
+
+        int auto_threads = opt->n_threads;
+        if (!user_set_threads) {
+            if (headroom < (256ULL << 20)) auto_threads = 1;
+            else if (headroom < (512ULL << 20)) auto_threads = 2;
+            else if (headroom < (1024ULL << 20)) auto_threads = 4;
+            else if (headroom < (4096ULL << 20)) auto_threads = 8;
+            if (auto_threads < opt->n_threads) opt->n_threads = auto_threads;
+        }
+
+        if (!user_set_chunk) {
+            if (headroom < (256ULL << 20)) fixed_chunk_size = 1000000;
+            else if (headroom < (512ULL << 20)) fixed_chunk_size = 2000000;
+            else if (headroom < (1024ULL << 20)) fixed_chunk_size = 4000000;
+            else if (headroom < (2048ULL << 20)) fixed_chunk_size = 8000000;
+            else if (headroom < (4096ULL << 20)) fixed_chunk_size = 10000000;
+            else fixed_chunk_size = 20000000;
+        }
+
+        fprintf(stderr,
+                "[M::kd_bwa_mem2_budget] mode=advisory budget=%s (%.1f MiB) index_est=%.1f MiB headroom=%.1f MiB "
+                "threads=%d (%s) chunk_K=%lld (%s)\n",
+                memory_budget_spec, memory_budget_bytes / MiB,
+                index_bytes / MiB, headroom / MiB,
+                opt->n_threads, user_set_threads ? "user" : "auto",
+                (long long)(fixed_chunk_size > 0 ? fixed_chunk_size : (opt->chunk_size * opt->n_threads)),
+                user_set_chunk ? "user" : "auto");
+    }
+
     /* Load bwt2/FMI index */
     uint64_t tim = __rdtsc();
 
@@ -979,6 +1139,7 @@ int main_mem(int argc, char *argv[])
     /* Display runtime profiling stats */
     tprof[MEM][0] = __rdtsc() - tprof[MEM][0];
     display_stats(nt);
+    free(fargv);
 
     return 0;
 }

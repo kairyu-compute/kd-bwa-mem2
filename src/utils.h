@@ -31,6 +31,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <zlib.h>
+#if defined(__aarch64__) || defined(__arm64__)
+#include "kd_simd_compat.h"
+#endif
 
 #ifdef __GNUC__
 // Tell GCC to validate printf format string and args
